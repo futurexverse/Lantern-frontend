@@ -844,12 +844,18 @@
             <button class="table-trade-btn" id="wlCopy">Copy address</button>
             <a class="table-trade-btn" id="wlExplorer" href="#" target="_blank" rel="noopener">Explorer ↗</a>
           </div>
-          <p class="wl-fine">Non-custodial: the keys stay in Phantom/Solflare. Send only network-supported assets to this address.</p>
+          <p class="wl-fine wl-fund-hint" id="wlFundHint">
+            <strong>Fund it to trade:</strong> withdraw SOL from an exchange or send from another wallet to this address
+            (Solana network only). ~0.05–0.1 SOL covers a swap plus network fees.
+            <button class="table-trade-btn wl-fund-copy" id="wlCopyHint" type="button">Copy address</button>
+          </p>
+          <p class="wl-fine">Non-custodial: your key stays on this device (Lantern wallet) or in Phantom/Solflare. Send only Solana assets here.</p>
         </section>
 
         <section class="market-card wl-card">
           <div class="market-header"><span style="font-weight:700;font-size:15px;">Balance</span><button class="table-trade-btn" id="wlRefresh">Refresh</button></div>
           <div class="wl-balance"><strong id="wlBal">—</strong><span>SOL</span></div>
+          <p class="wl-fine wl-bal-note" id="wlBalNote">Mainnet trading balance</p>
           <div class="wiz-rows">
             <div class="wiz-row"><span>Wallet</span><strong id="wlStatus">Not connected</strong></div>
             <div class="wiz-row"><span>Network</span><strong id="wlNetwork">Devnet</strong></div>

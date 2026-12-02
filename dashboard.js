@@ -3868,49 +3868,6 @@ function initTradeView() {
       scheduleTradeQuote(true);
     }));
 
-    // Wallets view wiring
-    T$('wlConnectBtn')?.addEventListener('click', walletConnectToggle);
-    T$('wlCopy')?.addEventListener('click', async () => {
-      if (!chainState.address) { showToast('Connect a wallet first.'); return; }
-      try { await navigator.clipboard.writeText(chainState.address); showToast('✓ Deposit address copied.'); }
-      catch (e) { showToast(chainState.address); }
-    });
-    T$('wlRefresh')?.addEventListener('click', async () => {
-      await window.LanternChain?.refreshBalance();
-      renderWalletsView();
-      showToast('✓ Balance refreshed.');
-    });
-    T$('wlNetSelect')?.addEventListener('change', e => {
-      window.LanternChain?.setNetwork(e.target.value);
-      renderWalletsView();
-      showToast('Network set to ' + (e.target.value === 'mainnet' ? 'Mainnet' : 'Devnet') + '.');
-    });
-    T$('wlRpcSave')?.addEventListener('click', async () => {
-      const c = window.LanternChain;
-      if (!c) { showToast('Chain module still loading.'); return; }
-      const url = T$('wlRpcInput').value.trim();
-      if (url && !/^https?:\/\/.+/i.test(url)) { setRpcNote('RPC URL must start with https://'); return; }
-      c.setRpc(url, chainState.network);
-      setRpcNote('Saved — testing latency…');
-      try {
-        const ms = await c.pingRpc();
-        setRpcNote(`✓ RPC live — ${ms} ms round trip.`);
-        showToast('✓ RPC updated (' + ms + ' ms).');
-      } catch (e) {
-        setRpcNote('⚠ Saved, but unreachable — check the URL and try again.');
-      }
-      renderWalletsView();
-    });
-    T$('wlRpcReset')?.addEventListener('click', () => {
-      const c = window.LanternChain;
-      if (!c) return;
-      c.setRpc('', chainState.network);
-      setRpcNote('Using the public Solana RPC again.');
-      c.pingRpc().then(ms => setRpcNote(`Public RPC — ${ms} ms round trip.`)).catch(() => {});
-      renderWalletsView();
-      showToast('✓ Back on public RPC.');
-    });
-
     loadTrending();
     try {
       const last = localStorage.getItem('lantern:lastTrade');
@@ -3922,6 +3879,58 @@ function initTradeView() {
   } else if (!tradeState.mint) {
     loadTrending();
   }
+}
+
+/* ---------------- Wallets view wiring ----------------
+   Registered once at page load (not inside initTradeView) so the deposit
+   copy button, refresh, network and RPC controls work on first visit. */
+function initWalletsView() {
+  T$('wlConnectBtn')?.addEventListener('click', walletConnectToggle);
+  T$('wlCopy')?.addEventListener('click', async () => {
+    if (!chainState.address) { showToast('Connect a wallet first.'); return; }
+    try { await navigator.clipboard.writeText(chainState.address); showToast('✓ Deposit address copied.'); }
+    catch (e) { showToast(chainState.address); }
+  });
+  T$('wlCopyHint')?.addEventListener('click', async () => {
+    if (!chainState.address) { showToast('Connect or create a wallet first.'); return; }
+    try { await navigator.clipboard.writeText(chainState.address); showToast('✓ Deposit address copied.'); }
+    catch (e) { showToast(chainState.address); }
+  });
+  T$('wlRefresh')?.addEventListener('click', async () => {
+    await window.LanternChain?.refreshBalance();
+    renderWalletsView();
+    showToast('✓ Balance refreshed.');
+  });
+  T$('wlNetSelect')?.addEventListener('change', e => {
+    window.LanternChain?.setNetwork(e.target.value);
+    renderWalletsView();
+    showToast('Network set to ' + (e.target.value === 'mainnet' ? 'Mainnet' : 'Devnet') + '.');
+  });
+  T$('wlRpcSave')?.addEventListener('click', async () => {
+    const c = window.LanternChain;
+    if (!c) { showToast('Chain module still loading.'); return; }
+    const url = T$('wlRpcInput').value.trim();
+    if (url && !/^https?:\/\/.+/i.test(url)) { setRpcNote('RPC URL must start with https://'); return; }
+    c.setRpc(url, chainState.network);
+    setRpcNote('Saved — testing latency…');
+    try {
+      const ms = await c.pingRpc();
+      setRpcNote(`✓ RPC live — ${ms} ms round trip.`);
+      showToast('✓ RPC updated (' + ms + ' ms).');
+    } catch (e) {
+      setRpcNote('⚠ Saved, but unreachable — check the URL and try again.');
+    }
+    renderWalletsView();
+  });
+  T$('wlRpcReset')?.addEventListener('click', () => {
+    const c = window.LanternChain;
+    if (!c) return;
+    c.setRpc('', chainState.network);
+    setRpcNote('Using the public Solana RPC again.');
+    c.pingRpc().then(ms => setRpcNote(`Public RPC — ${ms} ms round trip.`)).catch(() => {});
+    renderWalletsView();
+    showToast('✓ Back on public RPC.');
+  });
 }
 
 async function walletConnectToggle() {
@@ -3941,12 +3950,20 @@ function renderWalletsView() {
   const btn = T$('wlConnectBtn');
   if (btn) btn.textContent = connected ? 'Disconnect' : (chainState.hasWallet ? 'Connect wallet' : 'Create / unlock wallet');
   renderLocalWalletCard();
-  set('wlBal', chainState.balance != null ? chainState.balance.toFixed(4) : '—');
+  const mainBal = chainState.mainnetBalance;
+  set('wlBal', mainBal != null ? mainBal.toFixed(4) : '—');
   set('wlStatus', connected
     ? 'Connected · ' + (chainState.walletName || 'wallet')
     : (chainState.hasWallet ? 'Detected — not connected' : 'No wallet detected'));
   set('wlNetwork', chainState.network === 'mainnet' ? 'Solana Mainnet' : 'Solana Devnet');
-  set('wlUsd', (chainState.balance != null && tradeState.solUsd) ? fmtMoney(chainState.balance * tradeState.solUsd) : '—');
+  set('wlUsd', (mainBal != null && tradeState.solUsd) ? fmtMoney(mainBal * tradeState.solUsd) : '—');
+  const balNote = T$('wlBalNote');
+  if (balNote) {
+    const devNote = (chainState.network === 'devnet' && chainState.balance != null && chainState.balance > 0)
+      ? ' · devnet ' + chainState.balance.toFixed(4) + ' SOL'
+      : '';
+    balNote.textContent = (mainBal != null ? 'Mainnet trading balance' : 'Waiting for mainnet balance…') + devNote;
+  }
 
   const exp = T$('wlExplorer');
   if (exp) {
@@ -4268,3 +4285,6 @@ function parseTradeAmount(s) {
   else if (suf === 'b') v *= 1e9;
   return v;
 }
+
+// Wallets-view controls (after T$ is initialized above)
+initWalletsView();
