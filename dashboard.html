@@ -282,9 +282,13 @@
           <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="20" height="14" x="2" y="7" rx="2"/><path d="M16 7V5a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v2"/><line x1="12" x2="12" y1="12" y2="12"/></svg>
         </span>
         <span class="action-text">
-          <span class="action-title">Create your trading wallets</span>
-          <span class="action-sub">One click makes your Solana and Robinhood wallets. Instant automated trading once ready.</span>
+          <span class="action-title">Create your trading wallet</span>
+          <span class="action-sub">A real Solana wallet generated in your browser and locked with a password. Trade with it directly — no extension needed.</span>
         </span>
+        <button class="btn-mini" data-action="Create wallets">
+          Create wallet
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg>
+        </button>
       </section>
       <div id="walletList"></div>
 
@@ -815,6 +819,24 @@
       </div>
 
       <div class="wl-grid">
+        <section class="market-card wl-card lw-card">
+          <div class="market-header">
+            <span style="font-weight:700;font-size:15px;">Lantern wallet</span>
+            <span class="token-chain-badge" id="lwBadge">NOT CREATED</span>
+          </div>
+          <p class="wl-fine" id="lwIntro">Generate a real Solana wallet on this device. It's encrypted with your password — only you can unlock it, and we never hold the keys.</p>
+          <div class="wl-addr" id="lwAddr">No Lantern wallet yet</div>
+          <div class="wl-actions lw-actions-wrap">
+            <button class="btn-primary btn-sm" id="lwCreateBtn">Create wallet</button>
+            <button class="table-trade-btn" id="lwUnlockBtn" hidden>Unlock</button>
+            <button class="table-trade-btn" id="lwBackupBtn" hidden>Backup key</button>
+            <button class="table-trade-btn" id="lwImportBtn" hidden>Import key</button>
+            <button class="table-trade-btn" id="lwSwitchBtn" hidden>Use Phantom</button>
+            <button class="table-trade-btn" id="lwRemoveBtn" hidden>Remove</button>
+          </div>
+          <p class="wl-fine" id="lwStateLine">Not created</p>
+        </section>
+
         <section class="market-card wl-card">
           <div class="market-header"><span style="font-weight:700;font-size:15px;">Deposit address</span><span class="token-chain-badge" id="wlNetBadge">DEVNET</span></div>
           <div class="wl-addr" id="wlAddr">Connect a wallet to see your address</div>
@@ -886,6 +908,17 @@
     </footer>
 
   </main>
+
+  <!-- ================= LANTERN WALLET MODAL ================= -->
+  <div class="lw-overlay" id="lwOverlay" hidden>
+    <div class="lw-modal" role="dialog" aria-modal="true" aria-labelledby="lwModalTitle">
+      <div class="lw-modal-head">
+        <h3 id="lwModalTitle">Lantern wallet</h3>
+        <button class="lw-x" id="lwModalClose" aria-label="Close">×</button>
+      </div>
+      <div id="lwModalBody"></div>
+    </div>
+  </div>
 
   <!-- ================= BUY / TRADE MODAL ================= -->
   <div class="modal-overlay" id="buyOverlay" aria-hidden="true">

@@ -181,7 +181,24 @@ async function start(web3) {
 
   /* ---------------- wallet ---------------- */
 
+  let _lwKp = null;       // decrypted Keypair — memory only, never leaves the device
+  let _lwActive = false;  // when true, the in-app wallet signs instead of Phantom
+
+  // A tiny provider shim: the existing connect()/swap()/deploy() paths sign
+  // with this Keypair exactly the way they sign with Phantom/Solflare.
+  function lwProvider() {
+    return {
+      isLantern: true,
+      publicKey: _lwKp.publicKey,
+      async connect() { return { publicKey: _lwKp.publicKey }; },
+      async signTransaction(tx) { tx.sign(_lwKp); return tx; },
+      async signAllTransactions(txs) { txs.forEach(t => t.sign(_lwKp)); return txs; },
+      async disconnect() {}
+    };
+  }
+
   function getProvider() {
+    if (_lwActive && _lwKp) return lwProvider();
     if (window.phantom && window.phantom.solana && window.phantom.solana.isPhantom) return window.phantom.solana;
     if (window.solana && window.solana.isPhantom) return window.solana;
     if (window.solflare && window.solflare.isSolflare) return window.solflare;
@@ -194,6 +211,7 @@ async function start(web3) {
     const p = getProvider();
     state.hasWallet = !!p;
     state.walletName = !p ? null
+      : p.isLantern ? 'Lantern Wallet'
       : p.isPhantom ? 'Phantom'
       : p.isSolflare ? 'Solflare'
       : 'a Solana wallet';
@@ -232,11 +250,164 @@ async function start(web3) {
   async function disconnect() {
     const p = getProvider();
     try { if (p && typeof p.disconnect === 'function') await p.disconnect(); } catch (e) {}
+    _lwKp = null;
+    _lwActive = false;             // drop the in-app key from memory too
+    detectWallet();
     state.address = null;
     state.balance = null;
     state.mainnetBalance = null;
     state.status = 'disconnected';
     emit();
+  }
+
+  /* ---------------- in-app Lantern wallet ----------------
+     A REAL Solana keypair generated in this browser. At rest it is
+     AES-GCM encrypted with a password-derived key (PBKDF2) in localStorage.
+     The private key is never uploaded and never seen by our server. When
+     active, swaps are signed by this keypair through lwProvider() above. */
+  const LW_STORE = 'lantern:localwallet';
+  const B58 = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';
+
+  function b58enc(bytes) {
+    const b = new Uint8Array(bytes);
+    if (!b.length) return '';
+    let n = 0n;
+    for (const x of b) n = n * 256n + BigInt(x);
+    let s = '';
+    while (n > 0n) { s = B58[Number(n % 58n)] + s; n /= 58n; }
+    for (const x of b) { if (x) break; s = '1' + s; }
+    return s;
+  }
+
+  function b58dec(str) {
+    const text = String(str || '').trim();
+    let n = 0n;
+    for (const c of text) {
+      const i = B58.indexOf(c);
+      if (i < 0) throw new Error('That key contains an invalid character.');
+      n = n * 58n + BigInt(i);
+    }
+    const out = [];
+    while (n > 0n) { out.unshift(Number(n % 256n)); n /= 256n; }
+    for (const c of text) { if (c !== '1') break; out.unshift(0); }
+    return new Uint8Array(out);
+  }
+
+  function lwRead() {
+    try { return JSON.parse(localStorage.getItem(LW_STORE)) || null; }
+    catch (e) { return null; }
+  }
+
+  async function lwKey(password, salt) {
+    const base = await crypto.subtle.importKey(
+      'raw', new TextEncoder().encode(password), 'PBKDF2', false, ['deriveKey']
+    );
+    return crypto.subtle.deriveKey(
+      { name: 'PBKDF2', salt: new Uint8Array(salt), iterations: 150000, hash: 'SHA-256' },
+      base, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']
+    );
+  }
+
+  async function lwSeal(kp, password) {
+    const salt = crypto.getRandomValues(new Uint8Array(16));
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    const key = await lwKey(password, salt);
+    const cipher = new Uint8Array(
+      await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, kp.secretKey)
+    );
+    const rec = {
+      v: 1,
+      address: kp.publicKey.toBase58(),
+      salt: b58enc(salt), iv: b58enc(iv), cipher: b58enc(cipher)
+    };
+    localStorage.setItem(LW_STORE, JSON.stringify(rec));
+    return rec;
+  }
+
+  async function lwOpen(password) {
+    const rec = lwRead();
+    if (!rec) throw new Error('No Lantern wallet on this device.');
+    const key = await lwKey(password, b58dec(rec.salt));
+    let raw;
+    try {
+      raw = new Uint8Array(await crypto.subtle.decrypt(
+        { name: 'AES-GCM', iv: b58dec(rec.iv) }, key, b58dec(rec.cipher)
+      ));
+    } catch (e) {
+      throw new Error('Wrong password — could not unlock the wallet.');
+    }
+    return _web3.Keypair.fromSecretKey(raw);
+  }
+
+  function lwActivate(kp) {
+    _lwKp = kp;
+    _lwActive = true;
+    detectWallet();
+    state.address = kp.publicKey.toBase58();
+    state.status = 'connected';
+    emit();
+    refreshBalance();
+  }
+
+  async function lwCreate(password) {
+    if (lwRead()) throw new Error('A Lantern wallet already exists here — unlock or remove it first.');
+    if (!password || password.length < 8) throw new Error('Use a password of at least 8 characters.');
+    const kp = _web3.Keypair.generate();
+    await lwSeal(kp, password);
+    lwActivate(kp);
+    return { address: kp.publicKey.toBase58(), secret: b58enc(kp.secretKey) };
+  }
+
+  async function lwUnlock(password) {
+    const kp = await lwOpen(password);
+    lwActivate(kp);
+    return kp.publicKey.toBase58();
+  }
+
+  async function lwExport(password) {
+    const kp = await lwOpen(password);
+    return b58enc(kp.secretKey);
+  }
+
+  async function lwImport(secret, password) {
+    if (lwRead()) throw new Error('A Lantern wallet already exists here — remove it first.');
+    if (!password || password.length < 8) throw new Error('Use a password of at least 8 characters.');
+    const raw = b58dec(secret);
+    if (raw.length !== 64) throw new Error('Not a valid Solana private key (expected 64 bytes).');
+    const kp = _web3.Keypair.fromSecretKey(raw);
+    await lwSeal(kp, password);
+    lwActivate(kp);
+    return kp.publicKey.toBase58();
+  }
+
+  function lwRemove() {
+    localStorage.removeItem(LW_STORE);
+    _lwKp = null; _lwActive = false;
+    detectWallet();
+    state.address = null;
+    state.status = 'disconnected';
+    state.balance = null; state.mainnetBalance = null;
+    emit();
+  }
+
+  async function useBrowserWallet() {
+    _lwKp = null; _lwActive = false;
+    detectWallet();
+    state.address = null;
+    state.status = 'disconnected';
+    state.balance = null; state.mainnetBalance = null;
+    emit();
+  }
+
+  function lwInfo() {
+    const rec = lwRead();
+    return {
+      exists: !!rec,
+      address: rec ? rec.address : null,
+      unlocked: !!_lwKp,
+      active: _lwActive,
+      name: 'Lantern Wallet'
+    };
   }
 
   async function solBalance(addr, net) {
@@ -751,6 +922,14 @@ async function start(web3) {
     onStateChange: onStateChange,
     getProvider: getProvider,
     installUrl: 'https://phantom.app/download',
+    // in-app Lantern wallet (real keypair, encrypted locally)
+    lwInfo: lwInfo,
+    lwCreate: lwCreate,
+    lwUnlock: lwUnlock,
+    lwExport: lwExport,
+    lwImport: lwImport,
+    lwRemove: lwRemove,
+    useBrowserWallet: useBrowserWallet,
     setRpc: setRpc,
     getRpcUrl: () => rpcFor(state.network),
     getAllRpc: readRpcMap,
@@ -771,4 +950,8 @@ async function start(web3) {
     estimateCost: estimateCost,
     deployMemeCoin: deployMemeCoin
   };
+
+  // The UI listens for this to refresh wallet state. Emit now that the
+  // public API exists (earlier emits happen before window.LanternChain is set).
+  emit();
 }

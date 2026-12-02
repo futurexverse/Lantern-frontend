@@ -1653,41 +1653,32 @@ document.getElementById('slipRange')?.addEventListener('input', (e) => {
   document.getElementById('slipVal').textContent = `${e.target.value}%`;
 });
 
-// ---------- Wallets Management ----------
-function fakeAddress(chain) {
-  const hex = '0123456789abcdef';
-  const pick = (n) => Array.from({ length: n }, () => hex[Math.floor(Math.random() * 16)]).join('');
-  if (chain === 'SOL') {
-    const b58 = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';
-    return Array.from({ length: 44 }, () => b58[Math.floor(Math.random() * b58.length)]).join('');
-  }
-  return '0x' + pick(40);
-}
-
+// ---------- Wallets Management (REAL in-app Solana wallet) ----------
 function getWallets() {
-  try { return JSON.parse(localStorage.getItem('lantern:wallets')) || null; }
-  catch (e) { return null; }
+  const c = window.LanternChain;
+  const info = c && typeof c.lwInfo === 'function' ? c.lwInfo() : null;
+  return info && info.exists ? [{ chain: 'SOL', address: info.address }] : null;
 }
 
 function setWalletStatus(ready) {
   const st = document.getElementById('stWallets');
   if (!st) return;
   st.className = ready ? 'st live' : 'st off';
-  st.innerHTML = `<i></i>Wallets ${ready ? 'ready' : 'not created'}`;
+  st.innerHTML = `<i></i>Wallet ${ready ? 'ready' : 'not created'}`;
 }
 
 function renderWallets() {
   const list = document.getElementById('walletList');
-  const w = getWallets();
   if (!list) return;
+  const w = getWallets();
   if (!w) { list.innerHTML = ''; setWalletStatus(false); return; }
 
   const copyIcon = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="13" height="13" x="9" y="9" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>';
   list.innerHTML = w.map(x => `
     <div class="wallet-row">
-      <span class="wl-label">${x.chain}</span>
-      <code>${x.address}</code>
-      <button class="ca-copy" data-wallet="${x.address}" aria-label="Copy ${x.chain} address">${copyIcon}</button>
+      <span class="wl-label">${escHtml(x.chain)}</span>
+      <code>${escHtml(x.address)}</code>
+      <button class="ca-copy" data-wallet="${escHtml(x.address)}" aria-label="Copy ${escHtml(x.chain)} address">${copyIcon}</button>
     </div>
   `).join('');
   setWalletStatus(true);
@@ -1705,19 +1696,153 @@ function renderWallets() {
 }
 
 function createWallets() {
-  if (getWallets()) {
-    document.getElementById('walletList')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-    showToast('✓ Trading wallets already generated.');
+  showLwModal('create');
+}
+
+/* ---------------- Lantern wallet modal (create / unlock / backup / import / remove) ---------------- */
+function lwModalErr(msg) {
+  const el = document.getElementById('lwErr');
+  if (el) { el.textContent = msg || ''; el.hidden = !msg; }
+}
+function lwModalBusy(id, on, label) {
+  const b = document.getElementById(id);
+  if (!b) return;
+  b.disabled = !!on;
+  if (on) { b.dataset.orig = b.textContent; b.textContent = 'Working…'; }
+  else b.textContent = label || b.dataset.orig || b.textContent;
+}
+
+function showLwSecret(secret, address, heading) {
+  const title = document.getElementById('lwModalTitle');
+  const body = document.getElementById('lwModalBody');
+  if (!title || !body) return;
+  title.textContent = heading || 'Save your private key';
+  body.innerHTML = `
+    <p class="lw-warn">⚠ Anyone with this key can take your funds. Write it down and keep it offline — we cannot recover it for you.</p>
+    <div class="lw-secret"><code id="lwSecretVal">${escHtml(secret)}</code><button class="table-trade-btn" id="lwCopySecret">Copy</button></div>
+    <p class="wl-fine">Wallet address: <code>${escHtml(address)}</code></p>
+    <button class="btn-primary btn-sm" id="lwDone" style="width:100%;margin-top:12px;">I've saved it — continue</button>`;
+  document.getElementById('lwCopySecret')?.addEventListener('click', async () => {
+    try { await navigator.clipboard.writeText(secret); showToast('✓ Private key copied'); }
+    catch (e) { showToast('Select and copy the key manually.'); }
+  });
+  document.getElementById('lwDone')?.addEventListener('click', () => {
+    closeLwModal();
+    renderWallets();
+    renderLocalWalletCard();
+    showToast('✓ Lantern wallet ready — you can trade with it.');
+  });
+}
+
+function showLwModal(mode) {
+  const c = window.LanternChain;
+  const ov = document.getElementById('lwOverlay');
+  const body = document.getElementById('lwModalBody');
+  const title = document.getElementById('lwModalTitle');
+  if (!ov || !body || !title) return;
+  if (!c || typeof c.lwCreate !== 'function') {
+    showToast('Wallet engine still loading — try again in a second.');
     return;
   }
-  const wallets = [
-    { chain: 'SOL', address: fakeAddress('SOL') },
-    { chain: 'RBH', address: fakeAddress('RBH') }
-  ];
-  try { localStorage.setItem('lantern:wallets', JSON.stringify(wallets)); } catch (e) {}
-  renderWallets();
-  document.getElementById('walletList')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-  showToast('✓ Demo wallets created — Solana + Robinhood live.');
+  ov.hidden = false;
+  lwModalErr('');
+
+  const pwField = `<label class="wiz-field"><em>Password</em><input id="lwPw" type="password" minlength="8" autocomplete="off" placeholder="At least 8 characters" spellcheck="false"></label>`;
+  const errBox = '<p class="lw-err" id="lwErr" hidden></p>';
+  const btn = (id, label) => `<button class="btn-primary btn-sm" id="${id}" style="width:100%;margin-top:12px;">${label}</button>`;
+
+  if (mode === 'create') {
+    title.textContent = 'Create Lantern wallet';
+    body.innerHTML = `<p class="wl-fine">A brand-new Solana wallet, generated on this device. Trade with it directly — no browser extension needed.</p>` + pwField +
+      `<p class="wl-fine">Your key is encrypted with this password and never leaves this device. Lose the password and it cannot be recovered.</p>` + errBox + btn('lwDo', 'Create wallet');
+    document.getElementById('lwDo')?.addEventListener('click', async () => {
+      const p = document.getElementById('lwPw').value;
+      if (p.length < 8) return lwModalErr('Use at least 8 characters.');
+      lwModalBusy('lwDo', true);
+      try {
+        const res = await c.lwCreate(p);
+        showLwSecret(res.secret, res.address, 'Save your private key');
+      }
+      catch (e) { lwModalBusy('lwDo', false); lwModalErr(e.message); }
+    });
+  } else if (mode === 'unlock') {
+    title.textContent = 'Unlock Lantern wallet';
+    body.innerHTML = pwField + errBox + btn('lwDo', 'Unlock');
+    document.getElementById('lwDo')?.addEventListener('click', async () => {
+      lwModalBusy('lwDo', true);
+      try {
+        const addr = await c.lwUnlock(document.getElementById('lwPw').value);
+        closeLwModal(); renderWallets(); renderLocalWalletCard();
+        showToast('✓ Unlocked ' + shortAddr(addr) + ' — ready to trade.');
+      } catch (e) { lwModalBusy('lwDo', false); lwModalErr(e.message); }
+    });
+  } else if (mode === 'backup') {
+    title.textContent = 'Back up private key';
+    body.innerHTML = `<p class="wl-fine">Enter your password to reveal this wallet's private key.</p>` + pwField + errBox + btn('lwDo', 'Reveal key');
+    document.getElementById('lwDo')?.addEventListener('click', async () => {
+      lwModalBusy('lwDo', true);
+      try {
+        const secret = await c.lwExport(document.getElementById('lwPw').value);
+        showLwSecret(secret, c.lwInfo().address, 'Your private key');
+      } catch (e) { lwModalBusy('lwDo', false); lwModalErr(e.message); }
+    });
+  } else if (mode === 'import') {
+    title.textContent = 'Import a Solana wallet';
+    body.innerHTML = `<p class="wl-fine">Paste an existing Solana private key (base58) to use it here.</p>
+      <label class="wiz-field"><em>Private key</em><input id="lwKeyIn" type="text" spellcheck="false" autocomplete="off" placeholder="Base58 private key"></label>` +
+      pwField + errBox + btn('lwDo', 'Import wallet');
+    document.getElementById('lwDo')?.addEventListener('click', async () => {
+      const secret = document.getElementById('lwKeyIn').value.trim();
+      const p = document.getElementById('lwPw').value;
+      if (p.length < 8) return lwModalErr('Use at least 8 characters.');
+      lwModalBusy('lwDo', true);
+      try {
+        const addr = await c.lwImport(secret, p);
+        showLwSecret(secret, addr, 'Imported wallet — save this key');
+      } catch (e) { lwModalBusy('lwDo', false); lwModalErr(e.message); }
+    });
+  } else if (mode === 'remove') {
+    title.textContent = 'Remove Lantern wallet';
+    body.innerHTML = `<p class="lw-warn">⚠ This deletes the encrypted key from this browser. Back up your private key first — removal cannot be undone.</p>` + errBox +
+      btn('lwDo', 'Yes, remove wallet');
+    document.getElementById('lwDo')?.addEventListener('click', () => {
+      try {
+        c.lwRemove(); closeLwModal();
+        renderWallets(); renderLocalWalletCard(); renderWalletsView();
+        showToast('Lantern wallet removed from this device.');
+      } catch (e) { lwModalErr(e.message); }
+    });
+  }
+}
+
+function closeLwModal() {
+  const ov = document.getElementById('lwOverlay');
+  if (ov) ov.hidden = true;
+}
+
+function renderLocalWalletCard() {
+  const c = window.LanternChain;
+  const info = c && typeof c.lwInfo === 'function'
+    ? c.lwInfo()
+    : { exists: false, unlocked: false, active: false };
+  const set = (id, v) => { const el = document.getElementById(id); if (el) el.textContent = v; };
+  const show = (id, on) => { const el = document.getElementById(id); if (el) el.hidden = !on; };
+
+  set('lwAddr', info.exists ? info.address : 'No Lantern wallet yet');
+  const badge = document.getElementById('lwBadge');
+  if (badge) {
+    badge.textContent = !info.exists ? 'NOT CREATED' : (info.active ? 'ACTIVE' : 'LOCKED');
+    badge.classList.toggle('live', !!info.active);
+  }
+  set('lwStateLine', !info.exists ? 'Not created'
+    : info.active ? 'Unlocked — this wallet signs your swaps.'
+                  : 'Locked — unlock it with your password to trade.');
+  show('lwCreateBtn', !info.exists);
+  show('lwUnlockBtn', info.exists && !info.unlocked);
+  show('lwBackupBtn', info.exists);
+  show('lwImportBtn', !info.exists);
+  show('lwSwitchBtn', !!info.active);
+  show('lwRemoveBtn', info.exists);
 }
 
 // ---------- Buy / Trade Modal (REAL SWAPS via Phantom + Jupiter) ----------
@@ -1929,6 +2054,7 @@ document.querySelectorAll('[data-action]').forEach(el => {
     if (el.tagName === 'A') e.preventDefault();
     const action = el.dataset.action;
     switch (action) {
+      case 'Create wallets': createWallets(); break;
       case 'Your wallets':
         if (!getWallets()) createWallets();
         else document.getElementById('walletList')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
@@ -2202,7 +2328,7 @@ function applyWalletState(s) {
         ? `Connect ${chainState.walletName || 'your wallet'} to launch a real SPL token.`
         : 'Install Phantom or Solflare to launch a real SPL token.');
   }
-  if (btn) btn.textContent = connected ? 'Disconnect' : (chainState.hasWallet ? 'Connect wallet' : 'Install Phantom');
+  if (btn) btn.textContent = connected ? 'Disconnect' : (chainState.hasWallet ? 'Connect wallet' : 'Create / unlock wallet');
 
   const netSel = document.getElementById('lpNetSelect');
   if (netSel && netSel.value !== chainState.network) netSel.value = chainState.network;
@@ -2245,8 +2371,9 @@ function syncLaunchButtons() {
 }
 
 document.addEventListener('lantern:wallet', e => applyWalletState(e.detail));
+document.addEventListener('lantern:wallet', () => renderLocalWalletCard());
 
-document.getElementById('walletActionBtn')?.addEventListener('click', async () => {
+async function connectOrCreateWallet() {
   const c = window.LanternChain;
   if (!c) { showToast('Chain module is still loading — try again in a second.'); return; }
   if (chainState.address) {
@@ -2254,15 +2381,45 @@ document.getElementById('walletActionBtn')?.addEventListener('click', async () =
     showToast('Wallet disconnected.');
     return;
   }
-  if (!chainState.hasWallet) { window.open(c.installUrl, '_blank', 'noopener'); return; }
+  if (!chainState.hasWallet) {
+    const info = typeof c.lwInfo === 'function' ? c.lwInfo() : null;
+    showView('Wallets');
+    showLwModal(info && info.exists ? 'unlock' : 'create');
+    showToast(info && info.exists ? 'Unlock your Lantern wallet to trade.'
+                                  : 'Create a Lantern wallet — no extension needed.');
+    return;
+  }
   try {
     const addr = await c.connect();
     showToast('✓ Wallet connected: ' + shortAddr(addr));
   } catch (err) {
     showToast('⚠ ' + (err && err.message ? err.message : 'Connection failed.'));
-    if (err && err.code === 'NO_WALLET') window.open(c.installUrl, '_blank', 'noopener');
+    if (err && err.code === 'NO_WALLET') { showView('Wallets'); showLwModal('create'); }
   }
+}
+
+document.getElementById('walletActionBtn')?.addEventListener('click', connectOrCreateWallet);
+
+// Lantern wallet card controls
+document.getElementById('lwCreateBtn')?.addEventListener('click', () => showLwModal('create'));
+document.getElementById('lwUnlockBtn')?.addEventListener('click', () => showLwModal('unlock'));
+document.getElementById('lwBackupBtn')?.addEventListener('click', () => showLwModal('backup'));
+document.getElementById('lwImportBtn')?.addEventListener('click', () => showLwModal('import'));
+document.getElementById('lwRemoveBtn')?.addEventListener('click', () => showLwModal('remove'));
+document.getElementById('lwSwitchBtn')?.addEventListener('click', async () => {
+  const c = window.LanternChain;
+  if (!c) return;
+  await c.useBrowserWallet();
+  renderWalletsView();
+  renderLocalWalletCard();
+  showToast('Switched to browser wallet — click "Connect wallet" for Phantom/Solflare.');
 });
+document.getElementById('lwModalClose')?.addEventListener('click', closeLwModal);
+document.getElementById('lwOverlay')?.addEventListener('click', e => {
+  if (e.target && e.target.id === 'lwOverlay') closeLwModal();
+});
+document.addEventListener('keydown', e => { if (e.key === 'Escape') closeLwModal(); });
+renderLocalWalletCard();
 
 document.getElementById('lpNetSelect')?.addEventListener('change', (e) => {
   const net = e.target.value;
@@ -3598,7 +3755,10 @@ async function executeTrade() {
     if (hint) hint.textContent = '⚠ ' + (e && e.message ? e.message : 'Swap failed.');
     if (e && e.code === 'NO_WALLET') {
       const url = c.installUrl || 'https://phantom.app/download';
-      if (hint) hint.innerHTML = `No wallet found. <a href="${url}" target="_blank" rel="noopener">Install Phantom ↗</a>`;
+      if (hint) hint.innerHTML = `No wallet connected. <a href="#" id="tpCreateLw" style="color:var(--cyan)">Create a Lantern wallet</a> or <a href="${url}" target="_blank" rel="noopener">install Phantom ↗</a>`;
+      document.getElementById('tpCreateLw')?.addEventListener('click', ev => {
+        ev.preventDefault(); showView('Wallets'); showLwModal('create');
+      });
     }
     showToast('⚠ ' + (e && e.message ? e.message : 'Swap failed.'));
   } finally {
@@ -3765,22 +3925,7 @@ function initTradeView() {
 }
 
 async function walletConnectToggle() {
-  const c = window.LanternChain;
-  if (!c) { showToast('Chain module still loading — try again.'); return; }
-  if (chainState.address) {
-    await c.disconnect();
-    showToast('Wallet disconnected.');
-    renderWalletsView();
-    return;
-  }
-  if (!chainState.hasWallet) { window.open(c.installUrl, '_blank', 'noopener'); return; }
-  try {
-    const addr = await c.connect();
-    showToast('✓ Wallet connected: ' + shortAddr(addr));
-  } catch (err) {
-    showToast('⚠ ' + (err && err.message ? err.message : 'Connection failed.'));
-    if (err && err.code === 'NO_WALLET') window.open(c.installUrl, '_blank', 'noopener');
-  }
+  await connectOrCreateWallet();
   renderWalletsView();
 }
 
@@ -3794,7 +3939,8 @@ function renderWalletsView() {
   const badge = T$('wlNetBadge');
   if (badge) badge.textContent = (chainState.network || 'devnet').toUpperCase();
   const btn = T$('wlConnectBtn');
-  if (btn) btn.textContent = connected ? 'Disconnect' : (chainState.hasWallet ? 'Connect wallet' : 'Install Phantom');
+  if (btn) btn.textContent = connected ? 'Disconnect' : (chainState.hasWallet ? 'Connect wallet' : 'Create / unlock wallet');
+  renderLocalWalletCard();
   set('wlBal', chainState.balance != null ? chainState.balance.toFixed(4) : '—');
   set('wlStatus', connected
     ? 'Connected · ' + (chainState.walletName || 'wallet')
